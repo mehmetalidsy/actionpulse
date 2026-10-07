@@ -1,0 +1,31 @@
+Screen {
+    background: $surface;
+}
+
+#summary_bar {
+    width: 100%;
+    height: auto;
+    padding: 0 1;
+    background: $panel;
+    color: $text;
+}
+
+#runs_layout {
+    width: 100%;
+    height: 1fr;
+}
+
+#runs_table {
+    width: 60%;
+    height: 100%;
+    border: heavy $accent;
+    margin: 0 1;
+}
+
+#log_view {
+    width: 40%;
+    height: 100%;
+    border: heavy $primary;
+    background: $panel;
+    padding: 0 1;
+}

@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "ActionPulse: Real-Time GitHub Actions & Workflow TUI"
+message: "If you use this software in your research or project, please cite it as below."
+abstract: "ActionPulse is a high-performance terminal user interface (TUI) built with Python and Textual to monitor, filter logs, and manage GitHub Actions workflows in real-time."
+type: software
+authors:
+  - family-names: "Durusoy"
+    given-names: "Mehmet Ali"
+    orcid: "https://orcid.org/0009-0001-5286-5124"
+repository-code: "https://github.com/mehmetalidsy/actionpulse"
+license: MIT
+version: 0.1.0
+keywords:
+  - "github-actions"
+  - "tui"
+  - "terminal"
+  - "devops"
+  - "python"
+  - "workflow-automation"
+date-released: 2026-10-06
