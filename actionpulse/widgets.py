@@ -109,9 +109,15 @@ class RunDetails(Static):
                 )
                 for step in job.get("steps") or []:
                     step_status = step.get("conclusion") or step.get("status") or "unknown"
+                    step_duration = _format_duration(
+                        step.get("started_at"),
+                        step.get("completed_at")
+                        if step.get("status") == "completed"
+                        else None,
+                    )
                     details.append(
                         f"  {step.get('number', '-')}. {step.get('name', 'Step')} "
-                        f"— {step_status}\n",
+                        f"— {step_status} ({step_duration})\n",
                         style="dim",
                     )
 
@@ -131,6 +137,25 @@ class WorkflowTable(DataTable):
 
 class ActionLogView(Log):
     """Formatted, timestamp-free log view widget."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._log_lines: list[str] = []
+        self._filter_text = ""
+
+    def set_log_lines(self, lines: list[str]) -> None:
+        self._log_lines = lines
+        self.apply_filter()
+
+    def set_filter(self, text: str) -> None:
+        self._filter_text = text.lower()
+        self.apply_filter()
+
+    def apply_filter(self) -> None:
+        self.clear()
+        for line in self._log_lines:
+            if not self._filter_text or self._filter_text in line.lower():
+                self.write(line)
 
     def write_status(self, message: str, level: str = "info") -> None:
         if level == "error":

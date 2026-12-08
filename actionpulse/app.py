@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from textual.app import App, ComposeResult
-from textual.widgets import Header, Footer, DataTable
+from textual.widgets import Header, Footer, DataTable, Input
 from textual.containers import Horizontal, Vertical
 
 from actionpulse import __version__
@@ -30,12 +30,27 @@ class ActionPulseApp(App):
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
         ("r,e", "rerun", "Rerun"),
+        ("l", "load_logs", "Load logs"),
+        ("n", "next_repository", "Next repository"),
+        ("/", "focus_log_filter", "Filter logs"),
     ]
 
-    def __init__(self, owner: str, repo: str):
+    def __init__(self, owner: str, repo: str, repositories: list[str] | None = None):
         super().__init__()
         self.owner = owner
         self.repo = repo
+        self.repositories = repositories or [f"{owner}/{repo}"]
+        self._repository_index = max(
+            0,
+            next(
+                (
+                    index
+                    for index, repository in enumerate(self.repositories)
+                    if repository == f"{owner}/{repo}"
+                ),
+                0,
+            ),
+        )
         self.title = "ActionPulse"
         self.sub_title = f"{owner}/{repo}"
         self.api = GitHubService()
@@ -53,6 +68,7 @@ class ActionPulseApp(App):
             with Vertical(id="right_panel"):
                 yield RunDetails(id="run_details")
                 yield ActionLogView(id="log_view", highlight=True)
+                yield Input(placeholder="Filter logs...", id="log_filter")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -174,6 +190,80 @@ class ActionPulseApp(App):
     async def action_refresh(self) -> None:
         await self.load_runs()
 
+    async def action_load_logs(self) -> None:
+        table = self.query_one(WorkflowTable)
+        log_view = self.query_one(ActionLogView)
+        row_index = table.cursor_row
+        if row_index is None or not 0 <= row_index < table.row_count:
+            log_view.write_status("No run selected.", level="error")
+            return
+
+        run_id = str(table.get_row_at(row_index)[0])
+        jobs = self._jobs_by_run_id.get(run_id)
+        if jobs is None:
+            try:
+                jobs = await self.api.get_workflow_jobs(
+                    self.owner, self.repo, int(run_id)
+                )
+                self._jobs_by_run_id[run_id] = jobs
+            except GitHubAPIError as exc:
+                log_view.write_status(str(exc), level="error")
+                return
+
+        if not jobs:
+            log_view.write_status("No jobs found for this run.", level="info")
+            log_view.set_log_lines([])
+            return
+
+        log_view.write_status("Loading job logs...", level="info")
+        lines: list[str] = []
+        for job in jobs:
+            job_id = job.get("id")
+            if job_id is None:
+                continue
+            try:
+                log_text = await self.api.get_job_logs(
+                    self.owner, self.repo, int(job_id)
+                )
+            except GitHubAPIError as exc:
+                lines.append(f"ERROR [{job.get('name') or 'Job'}]: {exc}")
+                continue
+            lines.append(f"===== {job.get('name') or 'Job'} =====")
+            lines.extend(log_text.splitlines())
+        log_view.set_log_lines(lines)
+        log_view.write_status(
+            f"Loaded logs for {len(lines)} output lines.",
+            level="success",
+        )
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "log_filter":
+            self.query_one(ActionLogView).set_filter(event.value)
+
+    async def action_focus_log_filter(self) -> None:
+        self.query_one("#log_filter", Input).focus()
+
+    async def action_next_repository(self) -> None:
+        if len(self.repositories) < 2:
+            self.query_one(ActionLogView).write_status(
+                "Only one repository is configured.", level="info"
+            )
+            return
+        self._repository_index = (self._repository_index + 1) % len(
+            self.repositories
+        )
+        repository = self.repositories[self._repository_index]
+        if "/" not in repository:
+            return
+        self.owner, self.repo = repository.split("/", 1)
+        self.sub_title = repository
+        self._runs_by_id.clear()
+        self._jobs_by_run_id.clear()
+        self.query_one(ActionLogView).write_status(
+            f"Switched to {repository}.", level="info"
+        )
+        await self.load_runs()
+
     async def action_rerun(self) -> None:
         table = self.query_one(WorkflowTable)
         log_view = self.query_one(ActionLogView)
@@ -211,6 +301,13 @@ class ActionPulseApp(App):
             return
         if self._rerun_in_progress:
             log_view.write_status("A rerun request is already in progress.", level="info")
+            return
+        current_run = self._runs_by_id.get(str(run_id))
+        if current_run is None or current_run.get("status") != "completed":
+            log_view.write_status(
+                "The selected run changed state and is no longer eligible for rerun.",
+                level="error",
+            )
             return
         self._rerun_in_progress = True
         log_view.write_status(f"Rerunning {run_id}...", level="info")
@@ -268,6 +365,43 @@ def resolve_repository(repo_arg: str | None, config_path: Path) -> str:
     return repository
 
 
+def resolve_repositories(repo_arg: str | None, config_path: Path) -> list[str]:
+    primary = resolve_repository(repo_arg, config_path)
+    if repo_arg:
+        return [primary]
+
+    source_path = config_path
+    if not source_path.is_file() and config_path == default_config_path():
+        source_path = bundled_config_path()
+    if not source_path.is_file():
+        return [primary]
+
+    config = configparser.ConfigParser()
+    try:
+        with source_path.open(encoding="utf-8") as file:
+            config.read_file(file)
+    except (OSError, configparser.Error):
+        return [primary]
+
+    raw_repositories = config.get("github", "repositories", fallback="")
+    repositories = [
+        repository.strip()
+        for repository in re.split(r"[,\n]", raw_repositories)
+        if repository.strip()
+    ]
+    if not repositories:
+        repositories = [primary]
+
+    valid_repositories: list[str] = []
+    for repository in repositories:
+        if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+            if repository not in valid_repositories:
+                valid_repositories.append(repository)
+    if primary not in valid_repositories:
+        valid_repositories.insert(0, primary)
+    return valid_repositories
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="actionpulse",
@@ -292,11 +426,12 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        owner, repo = resolve_repository(args.repo, args.config).split("/")
+        repositories = resolve_repositories(args.repo, args.config)
+        owner, repo = repositories[0].split("/", 1)
     except ValueError as exc:
         parser.error(str(exc))
 
-    ActionPulseApp(owner=owner, repo=repo).run()
+    ActionPulseApp(owner=owner, repo=repo, repositories=repositories).run()
 
 
 if __name__ == "__main__":

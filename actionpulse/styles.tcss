@@ -36,8 +36,13 @@ Screen {
 }
 
 #log_view {
-    height: 12;
+    height: 10;
     border: heavy $primary;
     background: $panel;
     padding: 0 1;
+}
+
+#log_filter {
+    height: 3;
+    margin-top: 1;
 }
