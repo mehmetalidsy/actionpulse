@@ -9,7 +9,7 @@ authors:
     orcid: "https://orcid.org/0009-0001-5286-5124"
 repository-code: "https://github.com/mehmetalidsy/actionpulse"
 license: MIT
-version: 0.1.0
+version: 0.2.0
 keywords:
   - "github-actions"
   - "tui"
