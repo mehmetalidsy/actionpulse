@@ -1,9 +1,11 @@
 import asyncio
 import email.utils
+import io
 import os
 import ssl
 import subprocess
 import time
+import zipfile
 from datetime import timezone
 from typing import Any, Dict, List
 
@@ -26,6 +28,8 @@ def _create_ssl_context() -> ssl.SSLContext:
 
 class GitHubService:
     BASE_URL = "https://api.github.com"
+    MAX_LOG_ARCHIVE_BYTES = 20 * 1024 * 1024
+    MAX_JOB_LOG_BYTES = 2 * 1024 * 1024
 
     def __init__(
         self,
@@ -143,14 +147,42 @@ class GitHubService:
         expected_statuses: tuple[int, ...],
         retry: bool,
         params: Dict[str, Any] | None = None,
+        max_response_bytes: int | None = None,
     ) -> httpx.Response:
         url = f"{self.BASE_URL}{path}"
         for attempt in range(self.max_retries + 1):
             try:
                 async with self._client() as client:
-                    response = await client.request(
-                        method, url, headers=self.headers, params=params
-                    )
+                    if max_response_bytes is None:
+                        response = await client.request(
+                            method, url, headers=self.headers, params=params
+                        )
+                    else:
+                        async with client.stream(
+                            method, url, headers=self.headers, params=params
+                        ) as streamed:
+                            chunks: list[bytes] = []
+                            total_bytes = 0
+                            async for chunk in streamed.aiter_bytes():
+                                total_bytes += len(chunk)
+                                if total_bytes > max_response_bytes:
+                                    limit = (
+                                        f"{max_response_bytes / (1024 * 1024):g} MiB"
+                                        if max_response_bytes >= 1024 * 1024
+                                        else f"{max_response_bytes} bytes"
+                                    )
+                                    raise GitHubAPIError(
+                                        "GitHub job log archive exceeds the "
+                                        f"{limit} download limit."
+                                    )
+                                chunks.append(chunk)
+                            response = httpx.Response(
+                                streamed.status_code,
+                                headers=streamed.headers,
+                                content=b"".join(chunks),
+                                request=streamed.request,
+                                extensions=streamed.extensions,
+                            )
             except httpx.HTTPError as exc:
                 if retry and attempt < self.max_retries:
                     await self.retry_sleep(
@@ -174,37 +206,58 @@ class GitHubService:
 
         raise GitHubAPIError("GitHub API request failed after retries.")
 
+    async def _get_paginated_items(
+        self, path: str, item_key: str
+    ) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        page = 1
+        while True:
+            response = await self._request(
+                "GET",
+                path,
+                expected_statuses=(200,),
+                retry=True,
+                params={"per_page": 100, "page": page},
+            )
+            try:
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise TypeError
+                page_items = payload[item_key]
+                if not isinstance(page_items, list):
+                    raise TypeError
+                if any(not isinstance(item, dict) for item in page_items):
+                    raise TypeError
+                items.extend(page_items)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise GitHubAPIError(
+                    f"GitHub returned an invalid {item_key} response."
+                ) from exc
+
+            next_link = response.links.get("next")
+            if not next_link:
+                return items
+            try:
+                next_page = int(httpx.URL(next_link["url"]).params["page"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise GitHubAPIError(
+                    "GitHub returned an invalid pagination link."
+                ) from exc
+            if next_page <= page:
+                raise GitHubAPIError("GitHub returned a non-advancing pagination link.")
+            page = next_page
+
     async def get_workflow_runs(self, owner: str, repo: str) -> List[Dict[str, Any]]:
-        response = await self._request(
-            "GET",
-            f"/repos/{owner}/{repo}/actions/runs",
-            expected_statuses=(200,),
-            retry=True,
-            params={"per_page": 100},
+        return await self._get_paginated_items(
+            f"/repos/{owner}/{repo}/actions/runs", "workflow_runs"
         )
-        try:
-            return response.json()["workflow_runs"]
-        except (ValueError, KeyError, TypeError) as exc:
-            raise GitHubAPIError(
-                "GitHub returned an invalid workflow runs response."
-            ) from exc
 
     async def get_workflow_jobs(
         self, owner: str, repo: str, run_id: int
     ) -> List[Dict[str, Any]]:
-        response = await self._request(
-            "GET",
-            f"/repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
-            expected_statuses=(200,),
-            retry=True,
-            params={"per_page": 100},
+        return await self._get_paginated_items(
+            f"/repos/{owner}/{repo}/actions/runs/{run_id}/jobs", "jobs"
         )
-        try:
-            return response.json()["jobs"]
-        except (ValueError, KeyError, TypeError) as exc:
-            raise GitHubAPIError(
-                "GitHub returned an invalid workflow jobs response."
-            ) from exc
 
     async def rerun_workflow(self, owner: str, repo: str, run_id: int) -> bool:
         await self._request(
@@ -221,5 +274,52 @@ class GitHubService:
             f"/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
             expected_statuses=(200,),
             retry=True,
+            max_response_bytes=self.MAX_LOG_ARCHIVE_BYTES,
         )
-        return response.text
+        is_archive = zipfile.is_zipfile(io.BytesIO(response.content))
+        truncated = False
+        if is_archive:
+            try:
+                with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                    log_files = sorted(
+                        name
+                        for name in archive.namelist()
+                        if name.lower().endswith(".txt")
+                    )
+                    output: list[bytes] = []
+                    total_bytes = 0
+                    for index, name in enumerate(log_files):
+                        if output:
+                            if total_bytes >= self.MAX_JOB_LOG_BYTES:
+                                truncated = True
+                                break
+                            output.append(b"\n")
+                            total_bytes += 1
+                        with archive.open(name) as log_file:
+                            while chunk := log_file.read(64 * 1024):
+                                remaining = self.MAX_JOB_LOG_BYTES - total_bytes
+                                if remaining <= 0:
+                                    truncated = True
+                                    break
+                                if len(chunk) > remaining:
+                                    output.append(chunk[:remaining])
+                                    total_bytes = self.MAX_JOB_LOG_BYTES
+                                    truncated = True
+                                    break
+                                output.append(chunk)
+                                total_bytes += len(chunk)
+                        if total_bytes >= self.MAX_JOB_LOG_BYTES:
+                            if index < len(log_files) - 1:
+                                truncated = True
+                            break
+                    text = b"".join(output).decode("utf-8", errors="replace")
+            except (OSError, zipfile.BadZipFile) as exc:
+                raise GitHubAPIError("GitHub returned an invalid job log archive.") from exc
+        else:
+            truncated = len(response.content) > self.MAX_JOB_LOG_BYTES
+            text = response.content[: self.MAX_JOB_LOG_BYTES].decode(
+                "utf-8", errors="replace"
+            )
+        if truncated:
+            text += "\n[ActionPulse: log output truncated at 2 MiB]"
+        return text

@@ -15,6 +15,7 @@ ActionPulse supports Python 3.10 and later. From a clone of the repository:
 ```bash
 poetry install
 poetry run python -m unittest discover -s tests -v
+poetry run python -m build
 ```
 
 You can also use an activated virtual environment and run the test command with

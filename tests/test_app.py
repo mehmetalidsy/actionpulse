@@ -14,7 +14,7 @@ from actionpulse.app import (
     resolve_repository,
     resolve_repositories,
 )
-from actionpulse.widgets import RunDetails
+from actionpulse.widgets import MAX_LOG_DISPLAY_LINES, ActionLogView, RunDetails
 
 
 class FakeGitHubService:
@@ -137,6 +137,23 @@ class RepositoryConfigTests(unittest.TestCase):
                 ["owner/primary", "owner/secondary"],
             )
 
+    def test_invalid_repository_in_repository_list_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.ini"
+            path.write_text(
+                "[github]\nrepository = owner/primary\nrepositories = invalid\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Invalid repository"):
+                resolve_repositories(None, path)
+
+    def test_malformed_config_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.ini"
+            path.write_text("[github\nrepository = broken\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Could not read config file"):
+                resolve_repository(None, path)
+
 
 class ActionPulseAppTests(unittest.IsolatedAsyncioTestCase):
     async def run_app(self, service):
@@ -230,8 +247,61 @@ class ActionPulseAppTests(unittest.IsolatedAsyncioTestCase):
             log_view.set_filter("failed")
             await pilot.pause()
             self.assertTrue(
-                any("build failed" in line.lower() for line in log_view._log_lines)
+                any("build failed" in line.lower() for line in log_view.lines)
             )
+            self.assertFalse(
+                any("build started" in line.lower() for line in log_view.lines)
+            )
+
+    async def test_log_view_caps_retained_lines(self):
+        app = await self.run_app(FakeGitHubService())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            log_view = app.query_one(ActionLogView)
+            log_view.set_log_lines([str(index) for index in range(MAX_LOG_DISPLAY_LINES + 5)])
+            self.assertEqual(len(log_view._log_lines), MAX_LOG_DISPLAY_LINES)
+            self.assertIn("display truncated", log_view._log_lines[-1])
+            with patch("actionpulse.widgets.MAX_LOG_DISPLAY_CHARS", 8):
+                log_view.set_log_lines(["12345678", "more"])
+            self.assertEqual(
+                log_view._log_lines[-1],
+                "[ActionPulse: log display truncated by size limit]",
+            )
+
+    async def test_run_filter_matches_workflow_and_branch(self):
+        app = await self.run_app(FakeGitHubService())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("f", "l", "i", "n", "t")
+            await pilot.pause()
+            table = app.query_one("#runs_table")
+            self.assertEqual(table.row_count, 1)
+            self.assertEqual(table.get_row_at(0)[0], "124")
+
+    async def test_sort_runs_orders_by_workflow_name(self):
+        app = await self.run_app(FakeGitHubService())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._runs_by_id = {
+                "124": {"id": 124, "name": "Zulu", "status": "completed"},
+                "123": {"id": 123, "name": "Alpha", "status": "completed"},
+            }
+            app._sort_mode = "created"
+            await app.action_sort_runs()
+            table = app.query_one("#runs_table")
+            self.assertEqual(table.get_row_at(0)[0], "123")
+
+    async def test_home_and_end_navigate_run_table(self):
+        app = await self.run_app(FakeGitHubService())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            table = app.query_one("#runs_table")
+            await pilot.press("ctrl+end")
+            await pilot.pause()
+            self.assertEqual(table.cursor_row, 1)
+            await pilot.press("ctrl+home")
+            await pilot.pause()
+            self.assertEqual(table.cursor_row, 0)
 
     async def test_next_repository_switches_context(self):
         app = ActionPulseApp(

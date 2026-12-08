@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 from textual.widgets import Static, DataTable, Log
 from rich.text import Text
 
+MAX_LOG_DISPLAY_LINES = 10_000
+MAX_LOG_DISPLAY_CHARS = 5 * 1024 * 1024
+
 
 def _format_duration(start: str | None, end: str | None) -> str:
     if not start:
@@ -144,18 +147,40 @@ class ActionLogView(Log):
         self._filter_text = ""
 
     def set_log_lines(self, lines: list[str]) -> None:
-        self._log_lines = lines
+        retained: list[str] = []
+        total_characters = 0
+        truncated = False
+        for line in lines:
+            if (
+                len(retained) >= MAX_LOG_DISPLAY_LINES - 1
+                or total_characters + len(line) > MAX_LOG_DISPLAY_CHARS
+            ):
+                truncated = True
+                break
+            retained.append(line)
+            total_characters += len(line)
+        if truncated:
+            retained.append("[ActionPulse: log display truncated by size limit]")
+        self._log_lines = retained
         self.apply_filter()
 
     def set_filter(self, text: str) -> None:
         self._filter_text = text.lower()
         self.apply_filter()
 
+    @property
+    def filtered_lines(self) -> list[str]:
+        if not self._filter_text:
+            return self._log_lines.copy()
+        return [
+            line for line in self._log_lines if self._filter_text in line.lower()
+        ]
+
     def apply_filter(self) -> None:
         self.clear()
-        for line in self._log_lines:
-            if not self._filter_text or self._filter_text in line.lower():
-                self.write(line)
+        lines = self.filtered_lines
+        if lines:
+            self.write("\n".join(lines))
 
     def write_status(self, message: str, level: str = "info") -> None:
         if level == "error":

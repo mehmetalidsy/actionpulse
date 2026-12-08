@@ -19,7 +19,7 @@ ActionPulse is a sleek terminal user interface (TUI) built with [Textual](https:
 - **Run and job details** — duration, trigger, actor, commit SHA, job and step status
 - **Job logs** — load logs for the selected run and filter lines instantly
 - **Multi-repository switching** — cycle through repositories from `config.ini`
-- **Resilient API requests** — rate-limit-aware retries with bounded backoff
+- **Resilient API requests** — rate-limit-aware retries, pagination, and bounded log downloads
 - **Lightweight** — pure Python, powered by `textual`, `httpx`, and `rich`
 
 ## Screenshot
@@ -89,6 +89,10 @@ A token is required to rerun workflows. Read-only monitoring works without one (
 Rerunning a workflow asks for confirmation and is only enabled for completed runs. GET requests retry transient failures and rate limits with bounded backoff; rerun POST requests are not retried automatically to avoid accidentally triggering duplicate runs.
 
 Select a run in the table to see its trigger, actor, commit SHA, duration, jobs, and job steps.
+Use `l` to load a job's logs; downloads and displayed output are size-limited to
+keep memory use bounded (up to 20 MiB downloaded per job archive, 2 MiB of
+decoded text per job, and 10,000 lines / 5 million characters of displayed
+text per run).
 
 ## TLS certificates
 
@@ -110,7 +114,12 @@ actionpulse --repo owner/repo
 | `r,e` | Rerun selected |
 | `l`   | Load selected run logs |
 | `/`   | Filter loaded logs |
+| `f`   | Filter workflow runs |
+| `s`   | Cycle run sorting (recent, workflow, status) |
 | `n`   | Switch to the next configured repository |
+| `↑` / `↓` | Move between workflow runs |
+| `Ctrl+Home` / `Ctrl+End` | Select the first / last run |
+| `Tab` | Move focus between the run list and filters |
 
 ## Development
 
@@ -120,7 +129,12 @@ cd actionpulse
 poetry install
 poetry run actionpulse --repo textualize/textual
 python -m unittest discover -s tests
+poetry run python -m build
 ```
+
+`requirements.txt` contains runtime dependencies. The Poetry `dev` group (or
+`requirements-dev.txt` when using pip) adds packaging tools used to build and
+verify distributions.
 
 ## License
 

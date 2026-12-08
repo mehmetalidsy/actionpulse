@@ -1,5 +1,6 @@
 import argparse
 import configparser
+import io
 import os
 import re
 import sys
@@ -13,7 +14,14 @@ from textual.containers import Horizontal, Vertical
 from actionpulse import __version__
 from actionpulse.api import GitHubAPIError, GitHubService
 from actionpulse.dialogs import ConfirmRerun
-from actionpulse.widgets import ActionLogView, RunDetails, SummaryCard, WorkflowTable
+from actionpulse.widgets import (
+    MAX_LOG_DISPLAY_CHARS,
+    MAX_LOG_DISPLAY_LINES,
+    ActionLogView,
+    RunDetails,
+    SummaryCard,
+    WorkflowTable,
+)
 
 CONCLUSION_COLORS = {
     "success": "green",
@@ -33,6 +41,8 @@ class ActionPulseApp(App):
         ("l", "load_logs", "Load logs"),
         ("n", "next_repository", "Next repository"),
         ("/", "focus_log_filter", "Filter logs"),
+        ("f", "focus_run_filter", "Filter runs"),
+        ("s", "sort_runs", "Sort runs"),
     ]
 
     def __init__(self, owner: str, repo: str, repositories: list[str] | None = None):
@@ -56,6 +66,8 @@ class ActionPulseApp(App):
         self.api = GitHubService()
         self._runs_by_id: dict[str, dict] = {}
         self._jobs_by_run_id: dict[str, list[dict]] = {}
+        self._run_filter_text = ""
+        self._sort_mode = "created"
         self._details_request_id = 0
         self._rerun_confirmation_open = False
         self._rerun_in_progress = False
@@ -64,7 +76,9 @@ class ActionPulseApp(App):
         yield Header(show_clock=True)
         yield SummaryCard(id="summary_bar")
         with Horizontal(id="runs_layout"):
-            yield WorkflowTable(id="runs_table")
+            with Vertical(id="left_panel"):
+                yield Input(placeholder="Filter runs...", id="run_filter")
+                yield WorkflowTable(id="runs_table")
             with Vertical(id="right_panel"):
                 yield RunDetails(id="run_details")
                 yield ActionLogView(id="log_view", highlight=True)
@@ -104,7 +118,6 @@ class ActionPulseApp(App):
         failed = sum(1 for r in runs if r.get("conclusion") == "failure")
         summary.update_stats(len(runs), success, failed)
 
-        table.clear()
         latest_runs = {str(run["id"]): run for run in runs if "id" in run}
         for run_id, previous in self._runs_by_id.items():
             latest = latest_runs.get(run_id)
@@ -114,6 +127,44 @@ class ActionPulseApp(App):
             ):
                 self._jobs_by_run_id.pop(run_id, None)
         self._runs_by_id = latest_runs
+        await self._render_runs(selected_id)
+
+    def _matching_runs(self) -> list[dict]:
+        filter_text = self._run_filter_text.strip().casefold()
+        runs = list(self._runs_by_id.values())
+        if filter_text:
+            def matches(run: dict) -> bool:
+                actor = run.get("actor")
+                actor_login = actor.get("login", "") if isinstance(actor, dict) else ""
+                searchable = " ".join(
+                    (
+                        str(run.get("id", "")),
+                        str(run.get("name", "")),
+                        str(run.get("status", "")),
+                        str(run.get("conclusion", "")),
+                        str(run.get("head_branch", "")),
+                        str(run.get("event", "")),
+                        str(actor_login),
+                    )
+                )
+                return filter_text in searchable.casefold()
+
+            runs = [run for run in runs if matches(run)]
+        if self._sort_mode == "workflow":
+            runs.sort(key=lambda run: str(run.get("name", "")).casefold())
+        elif self._sort_mode == "status":
+            runs.sort(
+                key=lambda run: (
+                    str(run.get("conclusion") or run.get("status") or "").casefold(),
+                    str(run.get("name", "")).casefold(),
+                )
+            )
+        return runs
+
+    async def _render_runs(self, selected_id: str | None = None) -> None:
+        table = self.query_one(WorkflowTable)
+        table.clear()
+        runs = self._matching_runs()
         for run in runs:
             conclusion = run.get("conclusion")
             status = run.get("status", "")
@@ -217,7 +268,12 @@ class ActionPulseApp(App):
 
         log_view.write_status("Loading job logs...", level="info")
         lines: list[str] = []
+        total_characters = 0
+        truncated = False
         for job in jobs:
+            if len(lines) >= MAX_LOG_DISPLAY_LINES - 1:
+                lines.append("[ActionPulse: display truncated at 10,000 lines]")
+                break
             job_id = job.get("id")
             if job_id is None:
                 continue
@@ -228,20 +284,64 @@ class ActionPulseApp(App):
             except GitHubAPIError as exc:
                 lines.append(f"ERROR [{job.get('name') or 'Job'}]: {exc}")
                 continue
-            lines.append(f"===== {job.get('name') or 'Job'} =====")
-            lines.extend(log_text.splitlines())
+            job_heading = f"===== {job.get('name') or 'Job'} ====="
+            lines.append(job_heading)
+            total_characters += len(job_heading)
+            for line in io.StringIO(log_text):
+                line = line.rstrip("\r\n")
+                if (
+                    len(lines) >= MAX_LOG_DISPLAY_LINES - 1
+                    or total_characters + len(line) > MAX_LOG_DISPLAY_CHARS
+                ):
+                    lines.append("[ActionPulse: display truncated by size limit]")
+                    truncated = True
+                    break
+                lines.append(line)
+                total_characters += len(line)
+            if truncated:
+                break
         log_view.set_log_lines(lines)
         log_view.write_status(
             f"Loaded logs for {len(lines)} output lines.",
             level="success",
         )
 
-    def on_input_changed(self, event: Input.Changed) -> None:
+    async def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "log_filter":
             self.query_one(ActionLogView).set_filter(event.value)
+        elif event.input.id == "run_filter":
+            self._run_filter_text = event.value
+            table = self.query_one(WorkflowTable)
+            row_index = table.cursor_row
+            selected_id = (
+                str(table.get_row_at(row_index)[0])
+                if row_index is not None and 0 <= row_index < table.row_count
+                else None
+            )
+            await self._render_runs(selected_id)
 
     async def action_focus_log_filter(self) -> None:
         self.query_one("#log_filter", Input).focus()
+
+    async def action_focus_run_filter(self) -> None:
+        self.query_one("#run_filter", Input).focus()
+
+    async def action_sort_runs(self) -> None:
+        modes = ("created", "workflow", "status")
+        self._sort_mode = modes[(modes.index(self._sort_mode) + 1) % len(modes)]
+        table = self.query_one(WorkflowTable)
+        row_index = table.cursor_row
+        selected_id = (
+            str(table.get_row_at(row_index)[0])
+            if row_index is not None and 0 <= row_index < table.row_count
+            else None
+        )
+        await self._render_runs(selected_id)
+        self.query_one(ActionLogView).write_status(
+            "Runs sorted by "
+            f"{'recent' if self._sort_mode == 'created' else self._sort_mode}.",
+            level="info",
+        )
 
     async def action_next_repository(self) -> None:
         if len(self.repositories) < 2:
@@ -380,8 +480,8 @@ def resolve_repositories(repo_arg: str | None, config_path: Path) -> list[str]:
     try:
         with source_path.open(encoding="utf-8") as file:
             config.read_file(file)
-    except (OSError, configparser.Error):
-        return [primary]
+    except (OSError, configparser.Error) as exc:
+        raise ValueError(f"Could not read config file {source_path}: {exc}") from exc
 
     raw_repositories = config.get("github", "repositories", fallback="")
     repositories = [
@@ -394,9 +494,12 @@ def resolve_repositories(repo_arg: str | None, config_path: Path) -> list[str]:
 
     valid_repositories: list[str] = []
     for repository in repositories:
-        if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-            if repository not in valid_repositories:
-                valid_repositories.append(repository)
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+            raise ValueError(
+                f"Invalid repository {repository!r}; expected OWNER/REPO format."
+            )
+        if repository not in valid_repositories:
+            valid_repositories.append(repository)
     if primary not in valid_repositories:
         valid_repositories.insert(0, primary)
     return valid_repositories

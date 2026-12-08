@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install runtime and development dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  package:
+    name: Build and install distributions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install runtime and development dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+      - name: Build wheel and source distribution
+        run: python -m build
+      - name: Install both distributions and verify packaged resources
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/actionpulse-wheel-install" dist/*.whl
+          python -m pip install --target "$RUNNER_TEMP/actionpulse-sdist-install" dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          for install_dir in "$RUNNER_TEMP/actionpulse-wheel-install" "$RUNNER_TEMP/actionpulse-sdist-install"; do
+            PYTHONPATH="$install_dir" python -c "from pathlib import Path; import sys, actionpulse; package = Path(actionpulse.__file__).parent; assert (package / 'styles.tcss').is_file(); assert (package.parent / 'config.ini').is_file(); from actionpulse.app import main; sys.argv = ['actionpulse', '--version']; main()"
+          done

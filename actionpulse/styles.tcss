@@ -15,10 +15,19 @@ Screen {
     height: 1fr;
 }
 
-#runs_table {
+#left_panel {
     width: 62%;
     height: 100%;
+}
+
+#runs_table {
+    height: 1fr;
     border: heavy $accent;
+    margin: 0 1;
+}
+
+#run_filter {
+    height: 3;
     margin: 0 1;
 }
 
