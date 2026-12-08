@@ -12,6 +12,7 @@ from actionpulse.app import (
     bundled_config_path,
     default_config_path,
     resolve_repository,
+    resolve_repositories,
 )
 from actionpulse.widgets import RunDetails
 
@@ -59,16 +60,27 @@ class FakeGitHubService:
     async def get_workflow_jobs(self, owner, repo, run_id):
         return [
             {
+                "id": 99,
                 "name": "build",
                 "status": "completed",
                 "conclusion": "success",
                 "started_at": "2026-12-08T10:00:00Z",
                 "completed_at": "2026-12-08T10:01:00Z",
                 "steps": [
-                    {"number": 1, "name": "Checkout", "conclusion": "success"}
+                    {
+                        "number": 1,
+                        "name": "Checkout",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started_at": "2026-12-08T10:00:00Z",
+                        "completed_at": "2026-12-08T10:00:05Z",
+                    }
                 ],
             }
         ]
+
+    async def get_job_logs(self, owner, repo, job_id):
+        return "2026-12-08 build started\n2026-12-08 build failed\n"
 
     async def rerun_workflow(self, owner, repo, run_id):
         self.rerun_calls.append(run_id)
@@ -110,6 +122,20 @@ class RepositoryConfigTests(unittest.TestCase):
     def test_invalid_repository_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "OWNER/REPO"):
             resolve_repository("invalid", Path("unused.ini"))
+
+    def test_multiple_repositories_are_read_from_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.ini"
+            path.write_text(
+                "[github]\n"
+                "repository = owner/primary\n"
+                "repositories = owner/primary, owner/secondary\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                resolve_repositories(None, path),
+                ["owner/primary", "owner/secondary"],
+            )
 
 
 class ActionPulseAppTests(unittest.IsolatedAsyncioTestCase):
@@ -194,6 +220,32 @@ class ActionPulseAppTests(unittest.IsolatedAsyncioTestCase):
             await task
             self.assertEqual(service.rerun_calls, [123])
             self.assertFalse(app._rerun_in_progress)
+
+    async def test_job_logs_can_be_loaded_and_filtered(self):
+        app = await self.run_app(FakeGitHubService())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.action_load_logs()
+            log_view = app.query_one("#log_view")
+            log_view.set_filter("failed")
+            await pilot.pause()
+            self.assertTrue(
+                any("build failed" in line.lower() for line in log_view._log_lines)
+            )
+
+    async def test_next_repository_switches_context(self):
+        app = ActionPulseApp(
+            "owner",
+            "primary",
+            repositories=["owner/primary", "owner/secondary"],
+        )
+        app.api = FakeGitHubService()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.action_next_repository()
+            await pilot.pause()
+            self.assertEqual(app.owner, "owner")
+            self.assertEqual(app.repo, "secondary")
 
 
 if __name__ == "__main__":
