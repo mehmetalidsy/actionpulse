@@ -16,15 +16,27 @@ Screen {
 }
 
 #runs_table {
-    width: 60%;
+    width: 62%;
     height: 100%;
     border: heavy $accent;
     margin: 0 1;
 }
 
-#log_view {
-    width: 40%;
+#right_panel {
+    width: 38%;
     height: 100%;
+}
+
+#run_details {
+    height: 1fr;
+    border: heavy $primary;
+    background: $panel;
+    padding: 0 1;
+    overflow-y: auto;
+}
+
+#log_view {
+    height: 12;
     border: heavy $primary;
     background: $panel;
     padding: 0 1;

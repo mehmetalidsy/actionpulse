@@ -1,5 +1,34 @@
+from datetime import datetime, timezone
+
 from textual.widgets import Static, DataTable, Log
 from rich.text import Text
+
+
+def _format_duration(start: str | None, end: str | None) -> str:
+    if not start:
+        return "-"
+    try:
+        started = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        finished = (
+            datetime.fromisoformat(end.replace("Z", "+00:00"))
+            if end
+            else datetime.now(timezone.utc)
+        )
+        if started.tzinfo is None and finished.tzinfo is not None:
+            started = started.replace(tzinfo=timezone.utc)
+        elif finished.tzinfo is None and started.tzinfo is not None:
+            finished = finished.replace(tzinfo=timezone.utc)
+        seconds = max(0, int((finished - started).total_seconds()))
+    except (TypeError, ValueError):
+        return "-"
+
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
 
 
 class WorkflowStatusBadge(Static):
@@ -32,6 +61,64 @@ class SummaryCard(Static):
             f"[bold red]Failed:[/] {failed}"
         )
         self.update(content)
+
+
+class RunDetails(Static):
+    def show_run(
+        self, run: dict, jobs: list[dict] | None = None, error: str | None = None
+    ) -> None:
+        details = Text()
+
+        def add(label: str, value: str, style: str = "white") -> None:
+            details.append(f"{label}: ", style="bold")
+            details.append(f"{value}\n", style=style)
+
+        add("Workflow", str(run.get("name") or "workflow"))
+        add("Run", str(run.get("id", "-")))
+        add("Trigger", str(run.get("event") or "-"))
+        add("Actor", str((run.get("actor") or {}).get("login") or "-"))
+        add("Commit", str(run.get("head_sha") or "-"))
+        add(
+            "Duration",
+            _format_duration(
+                run.get("run_started_at"),
+                run.get("updated_at")
+                if run.get("status") == "completed"
+                else None,
+            ),
+        )
+        add("Branch", str(run.get("head_branch") or "-"))
+        add("URL", str(run.get("html_url") or "-"), "cyan")
+
+        if error:
+            details.append(f"\nJobs unavailable: {error}", style="bold red")
+        elif jobs is not None:
+            details.append("\nJobs\n", style="bold")
+            if not jobs:
+                details.append("No jobs found.\n", style="dim")
+            for job in jobs:
+                conclusion = job.get("conclusion") or job.get("status") or "unknown"
+                duration = _format_duration(
+                    job.get("started_at"),
+                    job.get("completed_at")
+                    if job.get("status") == "completed"
+                    else None,
+                )
+                details.append(
+                    f"• {job.get('name') or 'Job'} — {conclusion} ({duration})\n"
+                )
+                for step in job.get("steps") or []:
+                    step_status = step.get("conclusion") or step.get("status") or "unknown"
+                    details.append(
+                        f"  {step.get('number', '-')}. {step.get('name', 'Step')} "
+                        f"— {step_status}\n",
+                        style="dim",
+                    )
+
+        self.update(details)
+
+    def clear_details(self) -> None:
+        self.update("Select a workflow run to see its details.")
 
 
 class WorkflowTable(DataTable):

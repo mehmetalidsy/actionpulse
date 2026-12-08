@@ -1,14 +1,19 @@
 import argparse
+import configparser
+import os
+import re
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from textual.app import App, ComposeResult
-from textual.widgets import Header, Footer, DataTable, Log
-from textual.containers import Horizontal
+from textual.widgets import Header, Footer, DataTable
+from textual.containers import Horizontal, Vertical
 
 from actionpulse import __version__
-from actionpulse.api import GitHubService
-from actionpulse.widgets import SummaryCard, WorkflowTable, ActionLogView
+from actionpulse.api import GitHubAPIError, GitHubService
+from actionpulse.dialogs import ConfirmRerun
+from actionpulse.widgets import ActionLogView, RunDetails, SummaryCard, WorkflowTable
 
 CONCLUSION_COLORS = {
     "success": "green",
@@ -34,38 +39,47 @@ class ActionPulseApp(App):
         self.title = "ActionPulse"
         self.sub_title = f"{owner}/{repo}"
         self.api = GitHubService()
+        self._runs_by_id: dict[str, dict] = {}
+        self._jobs_by_run_id: dict[str, list[dict]] = {}
+        self._details_request_id = 0
+        self._rerun_confirmation_open = False
+        self._rerun_in_progress = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield SummaryCard(id="summary_bar")
         with Horizontal(id="runs_layout"):
             yield WorkflowTable(id="runs_table")
-            yield ActionLogView(id="log_view", highlight=True)
+            with Vertical(id="right_panel"):
+                yield RunDetails(id="run_details")
+                yield ActionLogView(id="log_view", highlight=True)
         yield Footer()
 
     async def on_mount(self) -> None:
-        self.query_one(DataTable).cursor_type = "row"
+        table = self.query_one(WorkflowTable)
+        table.cursor_type = "row"
+        table.focus()
         if not self.api.has_token:
             self.query_one(ActionLogView).write_status(
                 "No GitHub token found - running in read-only mode "
                 "(set GITHUB_TOKEN or run `gh auth login`).",
-                level="error",
+                level="info",
             )
         await self.load_runs()
         self.set_interval(5, self.load_runs)
 
     async def load_runs(self) -> None:
-        table = self.query_one(DataTable)
+        table = self.query_one(WorkflowTable)
         summary = self.query_one(SummaryCard)
         log_view = self.query_one(ActionLogView)
 
         try:
             runs = await self.api.get_workflow_runs(self.owner, self.repo)
-        except Exception as exc:
+        except GitHubAPIError as exc:
             log_view.write_status(str(exc), level="error")
             return
 
-        selected_id = None
+        selected_id: str | None = None
         row_index = table.cursor_row
         if row_index is not None and 0 <= row_index < table.row_count:
             selected_id = table.get_row_at(row_index)[0]
@@ -75,6 +89,15 @@ class ActionPulseApp(App):
         summary.update_stats(len(runs), success, failed)
 
         table.clear()
+        latest_runs = {str(run["id"]): run for run in runs if "id" in run}
+        for run_id, previous in self._runs_by_id.items():
+            latest = latest_runs.get(run_id)
+            if latest is None or any(
+                previous.get(field) != latest.get(field)
+                for field in ("status", "updated_at")
+            ):
+                self._jobs_by_run_id.pop(run_id, None)
+        self._runs_by_id = latest_runs
         for run in runs:
             conclusion = run.get("conclusion")
             status = run.get("status", "")
@@ -90,11 +113,53 @@ class ActionPulseApp(App):
                 created,
             )
 
+        selected_index = 0 if table.row_count else None
         if selected_id is not None:
             for index, row_key in enumerate(table.rows.keys()):
                 if table.get_row(row_key)[0] == selected_id:
-                    table.move_cursor(row=index)
+                    selected_index = index
                     break
+        if selected_index is not None:
+            table.move_cursor(row=selected_index)
+            selected_run_id = str(table.get_row_at(selected_index)[0])
+            await self.show_run_details(selected_run_id)
+        else:
+            self._details_request_id += 1
+            self.query_one(RunDetails).clear_details()
+
+    async def on_data_table_row_highlighted(
+        self, event: DataTable.RowHighlighted
+    ) -> None:
+        table = event.data_table
+        if not 0 <= event.cursor_row < table.row_count:
+            return
+        run_id = str(table.get_row_at(event.cursor_row)[0])
+        await self.show_run_details(run_id)
+
+    async def show_run_details(self, run_id: str) -> None:
+        run = self._runs_by_id.get(run_id)
+        if run is None:
+            return
+
+        self._details_request_id += 1
+        request_id = self._details_request_id
+        details = self.query_one(RunDetails)
+        jobs = self._jobs_by_run_id.get(run_id)
+        if jobs is not None:
+            details.show_run(run, jobs)
+            return
+
+        details.show_run(run)
+        try:
+            jobs = await self.api.get_workflow_jobs(self.owner, self.repo, int(run_id))
+        except GitHubAPIError as exc:
+            if request_id == self._details_request_id:
+                details.show_run(run, error=str(exc))
+            return
+
+        if request_id == self._details_request_id:
+            self._jobs_by_run_id[run_id] = jobs
+            details.show_run(run, jobs)
 
     @staticmethod
     def _format_time(iso: str | None) -> str:
@@ -110,25 +175,97 @@ class ActionPulseApp(App):
         await self.load_runs()
 
     async def action_rerun(self) -> None:
-        table = self.query_one(DataTable)
+        table = self.query_one(WorkflowTable)
         log_view = self.query_one(ActionLogView)
+
+        if self._rerun_confirmation_open or self._rerun_in_progress:
+            log_view.write_status("A rerun request is already in progress.", level="info")
+            return
 
         row_index = table.cursor_row
         if row_index is None or not 0 <= row_index < table.row_count:
             log_view.write_status("No run selected.", level="error")
             return
 
-        run_id = int(table.get_row_at(row_index)[0])
+        run_id = str(table.get_row_at(row_index)[0])
+        run = self._runs_by_id.get(run_id)
+        if run is None or run.get("status") != "completed":
+            log_view.write_status(
+                "Only completed workflow runs can be rerun.", level="error"
+            )
+            return
+
+        self._rerun_confirmation_open = True
+        self.push_screen(
+            ConfirmRerun(int(run_id)),
+            callback=lambda confirmed: self._on_rerun_confirmation(
+                confirmed, int(run_id)
+            ),
+        )
+
+    def _on_rerun_confirmation(self, confirmed: bool | None, run_id: int) -> None:
+        self._rerun_confirmation_open = False
+        log_view = self.query_one(ActionLogView)
+        if not confirmed:
+            log_view.write_status("Rerun cancelled.", level="info")
+            return
+        if self._rerun_in_progress:
+            log_view.write_status("A rerun request is already in progress.", level="info")
+            return
+        self._rerun_in_progress = True
         log_view.write_status(f"Rerunning {run_id}...", level="info")
-        success = await self.api.rerun_workflow(self.owner, self.repo, run_id)
-        if success:
+        self.run_worker(self._rerun_workflow(run_id), name=f"rerun-{run_id}")
+
+    async def _rerun_workflow(self, run_id: int) -> None:
+        log_view = self.query_one(ActionLogView)
+        try:
+            await self.api.rerun_workflow(self.owner, self.repo, run_id)
+        except GitHubAPIError as exc:
+            log_view.write_status(str(exc), level="error")
+        else:
             log_view.write_status(f"Run {run_id} triggered.", level="success")
             await self.load_runs()
-        else:
-            log_view.write_status(
-                f"Could not rerun {run_id} (check token permissions).",
-                level="error",
+        finally:
+            self._rerun_in_progress = False
+
+
+def default_config_path() -> Path:
+    config_root = (
+        Path(os.environ["APPDATA"])
+        if os.name == "nt" and os.getenv("APPDATA")
+        else Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config"))
+    )
+    return config_root / "actionpulse" / "config.ini"
+
+
+def bundled_config_path() -> Path:
+    return Path(__file__).parent.parent / "config.ini"
+
+
+def resolve_repository(repo_arg: str | None, config_path: Path) -> str:
+    repository = repo_arg
+    if repository is None:
+        source_path = config_path
+        if not source_path.is_file() and config_path == default_config_path():
+            source_path = bundled_config_path()
+        if not source_path.is_file():
+            raise ValueError(
+                f"No repository configured. Pass --repo OWNER/REPO or create "
+                f"{config_path} with a [github] repository setting."
             )
+        config = configparser.ConfigParser()
+        try:
+            with source_path.open(encoding="utf-8") as file:
+                config.read_file(file)
+        except (OSError, configparser.Error) as exc:
+            raise ValueError(f"Could not read config file {source_path}: {exc}") from exc
+        repository = config.get("github", "repository", fallback=None)
+
+    if not repository or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
+    ):
+        raise ValueError("Repository must use the OWNER/REPO format.")
+    return repository
 
 
 def main() -> None:
@@ -139,8 +276,13 @@ def main() -> None:
     parser.add_argument(
         "--repo",
         type=str,
-        default="textualize/textual",
-        help="repository to monitor in owner/repo format (default: textualize/textual)",
+        help="repository to monitor in OWNER/REPO format (overrides config)",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=default_config_path(),
+        help="path to config.ini (default: user config directory)",
     )
     parser.add_argument(
         "--version",
@@ -149,12 +291,12 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    parts = args.repo.split("/")
-    if len(parts) != 2 or not all(parts):
-        print("Error: --repo must be in 'owner/repo' format.", file=sys.stderr)
-        sys.exit(2)
+    try:
+        owner, repo = resolve_repository(args.repo, args.config).split("/")
+    except ValueError as exc:
+        parser.error(str(exc))
 
-    ActionPulseApp(owner=parts[0], repo=parts[1]).run()
+    ActionPulseApp(owner=owner, repo=repo).run()
 
 
 if __name__ == "__main__":
