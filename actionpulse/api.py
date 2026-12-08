@@ -50,7 +50,7 @@ class GitHubService:
             "X-GitHub-Api-Version": "2022-11-28",
         }
         if self.token:
-            self.headers["Authorization"] = f"Bearer {self.token}"
+            self.headers["Authorization"] = "Bearer " + self.token
         self.transport = transport
         self.max_retries = max(0, max_retries)
         self.retry_sleep = retry_sleep
@@ -65,6 +65,7 @@ class GitHubService:
             verify=_create_ssl_context(),
             timeout=10.0,
             transport=self.transport,
+            follow_redirects=True,
         )
 
     @staticmethod
@@ -213,3 +214,12 @@ class GitHubService:
             retry=False,
         )
         return True
+
+    async def get_job_logs(self, owner: str, repo: str, job_id: int) -> str:
+        response = await self._request(
+            "GET",
+            f"/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+            expected_statuses=(200,),
+            retry=True,
+        )
+        return response.text

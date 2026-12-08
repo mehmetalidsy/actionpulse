@@ -151,6 +151,20 @@ class GitHubServiceTests(unittest.IsolatedAsyncioTestCase):
             [{"name": "build"}],
         )
 
+    async def test_job_logs_are_returned_as_text(self):
+        async def handler(request):
+            self.assertIn("/jobs/42/logs", request.url.path)
+            return httpx.Response(
+                200,
+                text="2026-12-08T10:00:00Z build started\n2026-12-08T10:01:00Z done",
+            )
+
+        service = GitHubService(
+            transport=httpx.MockTransport(handler), max_retries=0
+        )
+        logs = await service.get_job_logs("owner", "repo", 42)
+        self.assertIn("build started", logs)
+
     async def test_rerun_does_not_retry_non_idempotent_request(self):
         calls = 0
 
