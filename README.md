@@ -13,9 +13,11 @@ ActionPulse is a sleek terminal user interface (TUI) built with [Textual](https:
 
 - **Live workflow table** — automatically refreshes every 5 seconds
 - **Summary bar** — total, passed, and failed run counts at a glance
-- **Rerun workflows** — restart a run directly from the TUI
+- **Safe reruns** — confirm before rerunning completed workflows
 - **Color-coded statuses** — success, failed, running, and queued states
 - **Zero-config auth** — uses `GITHUB_TOKEN` or your existing `gh` CLI session
+- **Run and job details** — duration, trigger, actor, commit SHA, job and step status
+- **Resilient API requests** — rate-limit-aware retries with bounded backoff
 - **Lightweight** — pure Python, powered by `textual`, `httpx`, and `rich`
 
 ## Screenshot
@@ -40,11 +42,21 @@ pip install git+https://github.com/mehmetalidsy/actionpulse.git
 actionpulse --repo owner/repo
 ```
 
-If `--repo` is omitted, ActionPulse monitors `textualize/textual` by default.
+By default, ActionPulse reads the repository from the bundled `config.ini`. Set another repository with `--repo`, or create a user config file to override the bundled default:
+
+```ini
+[github]
+repository = owner/repo
+```
+
+The user config file is `%APPDATA%\actionpulse\config.ini` on Windows and `~/.config/actionpulse/config.ini` on macOS/Linux. If it does not exist, ActionPulse uses the bundled default config. Use `--config path\to\config.ini` to load a different file. `--repo` overrides the repository in the config.
 
 ```bash
 # Monitor a specific repository
 actionpulse --repo textualize/textual
+
+# Load a specific config file
+actionpulse --config .\config.ini
 
 # See all options
 actionpulse --help
@@ -68,6 +80,10 @@ actionpulse --repo owner/repo
 ```
 
 A token is required to rerun workflows. Read-only monitoring works without one (subject to GitHub API rate limits).
+
+Rerunning a workflow asks for confirmation and is only enabled for completed runs. GET requests retry transient failures and rate limits with bounded backoff; rerun POST requests are not retried automatically to avoid accidentally triggering duplicate runs.
+
+Select a run in the table to see its trigger, actor, commit SHA, duration, jobs, and job steps.
 
 ## TLS certificates
 
@@ -95,6 +111,7 @@ git clone https://github.com/mehmetalidsy/actionpulse.git
 cd actionpulse
 poetry install
 poetry run actionpulse --repo textualize/textual
+python -m unittest discover -s tests
 ```
 
 ## License

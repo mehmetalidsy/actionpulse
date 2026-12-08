@@ -1,6 +1,7 @@
 [tool.poetry]
 name = "actionpulse"
 version = "0.1.0"
+include = [{ path = "config.ini", format = ["sdist", "wheel"] }]
 description = "A sleek TUI for monitoring GitHub Actions workflows in real-time."
 authors = ["Mehmet Ali Durusoy <12345678+mehmetali@users.noreply.github.com>"]
 license = "MIT"
