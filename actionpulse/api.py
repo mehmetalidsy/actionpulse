@@ -4,12 +4,20 @@ import subprocess
 from typing import Any, Dict, List
 
 import httpx
-
-_ssl_context = ssl.create_default_context()
+import truststore
 
 
 class GitHubAPIError(Exception):
     """Raised when the GitHub API cannot be reached or returns an error."""
+
+
+def _create_ssl_context() -> ssl.SSLContext:
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ca_file = os.getenv("SSL_CERT_FILE") or os.getenv("GITHUB_CA_BUNDLE")
+    ca_dir = os.getenv("SSL_CERT_DIR")
+    if ca_file or ca_dir:
+        context.load_verify_locations(cafile=ca_file, capath=ca_dir)
+    return context
 
 
 class GitHubService:
@@ -36,7 +44,7 @@ class GitHubService:
         return bool(self.token)
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(verify=_ssl_context, timeout=10.0)
+        return httpx.AsyncClient(verify=_create_ssl_context(), timeout=10.0)
 
     async def get_workflow_runs(self, owner: str, repo: str) -> List[Dict[str, Any]]:
         url = f"https://api.github.com/repos/{owner}/{repo}/actions/runs"

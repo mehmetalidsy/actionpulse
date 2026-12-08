@@ -31,6 +31,8 @@ class ActionPulseApp(App):
         super().__init__()
         self.owner = owner
         self.repo = repo
+        self.title = "ActionPulse"
+        self.sub_title = f"{owner}/{repo}"
         self.api = GitHubService()
 
     def compose(self) -> ComposeResult:

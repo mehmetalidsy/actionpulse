@@ -69,6 +69,17 @@ actionpulse --repo owner/repo
 
 A token is required to rerun workflows. Read-only monitoring works without one (subject to GitHub API rate limits).
 
+## TLS certificates
+
+ActionPulse verifies GitHub's TLS certificate using your operating system's trusted certificate store. If you are behind a corporate proxy or use a custom certificate authority, configure its PEM certificate bundle rather than disabling certificate verification:
+
+```powershell
+$env:SSL_CERT_FILE = "C:\path\to\company-ca.pem"
+actionpulse --repo owner/repo
+```
+
+`GITHUB_CA_BUNDLE` can be used instead of `SSL_CERT_FILE`, and `SSL_CERT_DIR` can point to a directory of trusted certificates. For public networks, keep your operating system's trusted root certificates up to date.
+
 ## Keyboard Shortcuts
 
 | Key   | Action         |
