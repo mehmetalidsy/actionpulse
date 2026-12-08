@@ -17,6 +17,8 @@ ActionPulse is a sleek terminal user interface (TUI) built with [Textual](https:
 - **Color-coded statuses** — success, failed, running, and queued states
 - **Zero-config auth** — uses `GITHUB_TOKEN` or your existing `gh` CLI session
 - **Run and job details** — duration, trigger, actor, commit SHA, job and step status
+- **Job logs** — load logs for the selected run and filter lines instantly
+- **Multi-repository switching** — cycle through repositories from `config.ini`
 - **Resilient API requests** — rate-limit-aware retries with bounded backoff
 - **Lightweight** — pure Python, powered by `textual`, `httpx`, and `rich`
 
@@ -47,6 +49,9 @@ By default, ActionPulse reads the repository from the bundled `config.ini`. Set 
 ```ini
 [github]
 repository = owner/repo
+repositories =
+    owner/repo
+    owner/other-repo
 ```
 
 The user config file is `%APPDATA%\actionpulse\config.ini` on Windows and `~/.config/actionpulse/config.ini` on macOS/Linux. If it does not exist, ActionPulse uses the bundled default config. Use `--config path\to\config.ini` to load a different file. `--repo` overrides the repository in the config.
@@ -103,6 +108,9 @@ actionpulse --repo owner/repo
 | `q`   | Quit           |
 | `r`   | Refresh runs   |
 | `r,e` | Rerun selected |
+| `l`   | Load selected run logs |
+| `/`   | Filter loaded logs |
+| `n`   | Switch to the next configured repository |
 
 ## Development
 
