@@ -126,6 +126,12 @@ python -m unittest discover -s tests
 
 This project is licensed under the [MIT License](LICENSE).
 
+## Community
+
+- [Contributing](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security vulnerability reporting](SECURITY.md)
+
 ## Citation
 
 If you use ActionPulse in your research or project, please cite it using the metadata in [CITATION.cff](CITATION.cff).
