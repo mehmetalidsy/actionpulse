@@ -3,7 +3,7 @@
 > Real-time GitHub Actions & Workflow Monitor for your terminal.
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/mehmetalidsy/actionpulse/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/actionpulse.svg)](https://pypi.org/project/actionpulse/)
 [![Textual](https://img.shields.io/badge/TUI-Textual-EB6CEE.svg)](https://textual.textualize.io/)
 
@@ -24,7 +24,7 @@ ActionPulse is a sleek terminal user interface (TUI) built with [Textual](https:
 
 ## Screenshot
 
-![ActionPulse screenshot](assets/screenshot.png)
+![ActionPulse screenshot](https://raw.githubusercontent.com/mehmetalidsy/actionpulse/main/assets/screenshot.png)
 
 ## Installation
 
@@ -138,14 +138,14 @@ verify distributions.
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [MIT License](https://github.com/mehmetalidsy/actionpulse/blob/main/LICENSE).
 
 ## Community
 
-- [Contributing](CONTRIBUTING.md)
-- [Code of Conduct](CODE_OF_CONDUCT.md)
-- [Security vulnerability reporting](SECURITY.md)
+- [Contributing](https://github.com/mehmetalidsy/actionpulse/blob/main/CONTRIBUTING.md)
+- [Code of Conduct](https://github.com/mehmetalidsy/actionpulse/blob/main/CODE_OF_CONDUCT.md)
+- [Security vulnerability reporting](https://github.com/mehmetalidsy/actionpulse/blob/main/SECURITY.md)
 
 ## Citation
 
-If you use ActionPulse in your research or project, please cite it using the metadata in [CITATION.cff](CITATION.cff).
+If you use ActionPulse in your research or project, please cite it using the metadata in [CITATION.cff](https://github.com/mehmetalidsy/actionpulse/blob/main/CITATION.cff).
