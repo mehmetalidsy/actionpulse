@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "actionpulse"
-version = "0.2.0"
+version = "0.2.1"
 include = [
     { path = "config.ini", format = ["sdist", "wheel"] },
     { path = "actionpulse/styles.tcss", format = ["sdist", "wheel"] },
