@@ -207,7 +207,7 @@ class GitHubService:
         raise GitHubAPIError("GitHub API request failed after retries.")
 
     async def _get_paginated_items(
-        self, path: str, item_key: str
+        self, path: str, item_key: str, *, max_pages: int | None = None
     ) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         page = 1
@@ -235,7 +235,7 @@ class GitHubService:
                 ) from exc
 
             next_link = response.links.get("next")
-            if not next_link:
+            if not next_link or page == max_pages:
                 return items
             try:
                 next_page = int(httpx.URL(next_link["url"]).params["page"])
@@ -250,6 +250,14 @@ class GitHubService:
     async def get_workflow_runs(self, owner: str, repo: str) -> List[Dict[str, Any]]:
         return await self._get_paginated_items(
             f"/repos/{owner}/{repo}/actions/runs", "workflow_runs"
+        )
+
+    async def get_recent_workflow_runs(
+        self, owner: str, repo: str
+    ) -> List[Dict[str, Any]]:
+        """Return only the newest page of runs, using a single request."""
+        return await self._get_paginated_items(
+            f"/repos/{owner}/{repo}/actions/runs", "workflow_runs", max_pages=1
         )
 
     async def get_workflow_jobs(

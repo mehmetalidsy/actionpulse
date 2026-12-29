@@ -96,18 +96,38 @@ class ActionPulseApp(App):
                 level="info",
             )
         await self.load_runs()
-        self.set_interval(5, self.load_runs)
+        self.set_interval(5, self.poll_runs)
 
-    async def load_runs(self) -> None:
+    async def poll_runs(self) -> None:
+        """Refresh the newest runs; older ones are kept from the last full load."""
+        await self.load_runs(recent_only=bool(self._runs_by_id))
+
+    async def load_runs(self, *, recent_only: bool = False) -> None:
         table = self.query_one(WorkflowTable)
         summary = self.query_one(SummaryCard)
         log_view = self.query_one(ActionLogView)
 
+        repository = (self.owner, self.repo)
+        fetch = (
+            self.api.get_recent_workflow_runs
+            if recent_only
+            else self.api.get_workflow_runs
+        )
         try:
-            runs = await self.api.get_workflow_runs(self.owner, self.repo)
+            runs = await fetch(*repository)
         except GitHubAPIError as exc:
             log_view.write_status(str(exc), level="error")
             return
+        if repository != (self.owner, self.repo):
+            return
+
+        if recent_only:
+            recent_ids = {str(run.get("id")) for run in runs}
+            runs = runs + [
+                run
+                for run_id, run in self._runs_by_id.items()
+                if run_id not in recent_ids
+            ]
 
         selected_id: str | None = None
         row_index = table.cursor_row

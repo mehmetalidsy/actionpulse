@@ -303,6 +303,62 @@ class ActionPulseAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(table.cursor_row, 0)
 
+    async def test_polling_merges_recent_runs_with_loaded_history(self):
+        service = FakeGitHubService()
+        app = await self.run_app(service)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+
+            async def recent_runs(owner, repo):
+                return [
+                    {"id": 125, "name": "New", "status": "queued"},
+                    {"id": 123, "name": "CI", "status": "in_progress"},
+                ]
+
+            service.get_recent_workflow_runs = recent_runs
+            with patch.object(service, "get_workflow_runs") as full_load:
+                await app.poll_runs()
+            full_load.assert_not_called()
+            self.assertEqual(list(app._runs_by_id), ["125", "123", "124"])
+            self.assertEqual(app._runs_by_id["123"]["status"], "in_progress")
+            self.assertEqual(app.query_one("#runs_table").row_count, 3)
+
+            await app.action_refresh()
+            self.assertEqual(list(app._runs_by_id), ["123", "124"])
+
+    async def test_polling_does_a_full_load_until_runs_are_available(self):
+        service = FakeGitHubService()
+        app = await self.run_app(service)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._runs_by_id.clear()
+            await app.poll_runs()
+            self.assertEqual(list(app._runs_by_id), ["123", "124"])
+
+    async def test_poll_finishing_after_repository_switch_is_ignored(self):
+        service = FakeGitHubService()
+        app = ActionPulseApp(
+            "owner", "primary", repositories=["owner/primary", "owner/secondary"]
+        )
+        app.api = service
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def recent_runs(owner, repo):
+                started.set()
+                await release.wait()
+                return [{"id": 999, "name": "Primary only", "status": "queued"}]
+
+            service.get_recent_workflow_runs = recent_runs
+            poll = asyncio.create_task(app.poll_runs())
+            await started.wait()
+            await app.action_next_repository()
+            release.set()
+            await poll
+            self.assertEqual(app.repo, "secondary")
+            self.assertNotIn("999", app._runs_by_id)
+
     async def test_next_repository_switches_context(self):
         app = ActionPulseApp(
             "owner",

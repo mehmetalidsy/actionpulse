@@ -179,6 +179,25 @@ class GitHubServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([run["id"] for run in runs], [1, 2])
         self.assertEqual(requested_pages, [1, 2])
 
+    async def test_recent_workflow_runs_use_a_single_request(self):
+        requested_pages = []
+
+        def handler(request):
+            requested_pages.append(int(request.url.params["page"]))
+            return httpx.Response(
+                200,
+                headers={
+                    "Link": "<https://api.github.com/repos/owner/repo/actions/runs"
+                    '?per_page=100&page=2>; rel="next"'
+                },
+                json={"workflow_runs": [{"id": 1}]},
+            )
+
+        service = GitHubService(token="test", transport=httpx.MockTransport(handler))
+        runs = await service.get_recent_workflow_runs("owner", "repo")
+        self.assertEqual(runs, [{"id": 1}])
+        self.assertEqual(requested_pages, [1])
+
     async def test_jobs_follow_pagination_links(self):
         requested_pages = []
 

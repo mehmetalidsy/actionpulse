@@ -11,7 +11,7 @@ ActionPulse is a sleek terminal user interface (TUI) built with [Textual](https:
 
 ## Features
 
-- **Live workflow table** — automatically refreshes every 5 seconds
+- **Live workflow table** — automatically refreshes the 100 newest runs every 5 seconds
 - **Summary bar** — total, passed, and failed run counts at a glance
 - **Safe reruns** — confirm before rerunning completed workflows
 - **Color-coded statuses** — success, failed, running, and queued states
@@ -110,7 +110,7 @@ actionpulse --repo owner/repo
 | Key   | Action         |
 | ----- | -------------- |
 | `q`   | Quit           |
-| `r`   | Refresh runs   |
+| `r`   | Refresh all runs |
 | `r,e` | Rerun selected |
 | `l`   | Load selected run logs |
 | `/`   | Filter loaded logs |
