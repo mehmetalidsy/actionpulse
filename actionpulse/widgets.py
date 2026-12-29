@@ -183,11 +183,6 @@ class ActionLogView(Log):
             self.write("\n".join(lines))
 
     def write_status(self, message: str, level: str = "info") -> None:
-        if level == "error":
-            self.write_line(f"[bold red]ERR[/] {message}")
-        elif level == "success":
-            self.write_line(f"[bold green]OK [/] {message}")
-        elif level == "info":
-            self.write_line(f"[bold cyan]INF[/] {message}")
-        else:
-            self.write_line(f"[dim]{message}[/]")
+        # Log renders plain text only, so console markup would be shown literally.
+        prefix = {"error": "ERR ", "success": "OK  ", "info": "INF "}.get(level, "")
+        self.write_line(f"{prefix}{message}")

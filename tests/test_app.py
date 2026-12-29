@@ -253,6 +253,24 @@ class ActionPulseAppTests(unittest.IsolatedAsyncioTestCase):
                 any("build started" in line.lower() for line in log_view.lines)
             )
 
+    async def test_status_messages_do_not_show_markup(self):
+        app = await self.run_app(FakeGitHubService())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            log_view = app.query_one(ActionLogView)
+            log_view.clear()
+            for level in ("error", "success", "info", "other"):
+                log_view.write_status("branch [main]", level=level)
+            self.assertEqual(
+                [line for line in log_view.lines if line],
+                [
+                    "ERR branch [main]",
+                    "OK  branch [main]",
+                    "INF branch [main]",
+                    "branch [main]",
+                ],
+            )
+
     async def test_log_view_caps_retained_lines(self):
         app = await self.run_app(FakeGitHubService())
         async with app.run_test() as pilot:
